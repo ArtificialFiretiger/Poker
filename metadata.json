@@ -1,0 +1,6 @@
+{
+  "name": "Crown Felt — 3D Texas Hold'em Poker",
+  "description": "A 3D Texas Hold'em poker game with customizable 3D avatars, animated card dealing and clay chip stacks, smart AI opponents, and switchable championship table themes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

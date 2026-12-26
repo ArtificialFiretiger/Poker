@@ -1,0 +1,217 @@
+# Crown Felt — 3D Texas Hold'em Poker
+
+A full 3D No-Limit Texas Hold'em freezeout poker game built with **React 19**, **TypeScript**, **Three.js**, **Tailwind CSS v4**, and procedural **Web Audio** synthesis. Sit down at a 6-max felt table against five personality-driven AI opponents, customize your 3D avatar and room mood lighting, track live equity and outs strictly from viewable cards, and battle through escalating 5-hand blind/ante levels on a single `$2,500` buy-in.
+
+---
+
+## Table of Contents
+1. [Gameplay & Tournament Rules](#gameplay--tournament-rules)
+2. [How the Bot Players Work](#how-the-bot-players-work)
+3. [Professional Viewable-Card Odds HUD](#professional-viewable-card-odds-hud)
+4. [3D Table, Cards & Mood Lighting](#3d-table-cards--mood-lighting)
+5. [Avatar Studio & Customization](#avatar-studio--customization)
+6. [Timers, Auto-Deal & Controls](#timers-auto-deal--controls)
+7. [Synthesized Casino Audio](#synthesized-casino-audio)
+8. [Persistence (`localStorage`)](#persistence-localstorage)
+9. [Project Structure & Scripts](#project-structure--scripts)
+
+---
+
+## Gameplay & Tournament Rules
+
+- **Format:** 6-Max No-Limit Texas Hold'em **Single Buy-In Freezeout** (`$2,500` starting stack per seat, `$15,000` total chips in play).
+- **Zero Rebuys:** Neither the player nor any AI opponent can rebuy or top up after losing all chips. Busting out at `$0` permanently eliminates that seat for the remainder of the table and records your finishing rank (`#1` Champion through `#6`).
+- **Heads-Up Rules:** Once only two players remain, the dealer button posts the Small Blind and acts first pre-flop, while the remaining seat posts the Big Blind.
+- **Side Pots:** Exact multi-way side-pot calculation (`computeSidePots`) tracks each player's `totalBet` (including dead-money antes) so short-stack all-ins and multi-way splits settle to the dollar, with odd-chip remainders awarded in seat order.
+- **5-Hand Escalating Blind & Ante Schedule:**
+  Stakes step up automatically every **5 hands** (`ANTE_INTERVAL_HANDS = 5`). Antes are collected as **dead money** before blinds (added to the central pot and `totalBet`, without reducing the Big Blind amount to call):
+
+| Level | Hands | Small Blind | Big Blind | Table Ante |
+| :---: | :---: | :---: | :---: | :---: |
+| 1 | 1–5 | $25 | $50 | $0 |
+| 2 | 6–10 | $50 | $100 | $10 |
+| 3 | 11–15 | $75 | $150 | $20 |
+| 4 | 16–20 | $100 | $200 | $25 |
+| 5 | 21–25 | $150 | $300 | $50 |
+| 6 | 26–30 | $200 | $400 | $50 |
+| 7 | 31–35 | $300 | $600 | $75 |
+| 8 | 36–40 | $400 | $800 | $100 |
+| 9 | 41–45 | $500 | $1,000 | $125 |
+| 10 | 46–50 | $750 | $1,500 | $150 |
+| 11+ | +5 hands | +$250/lvl | +$500/lvl | +$50/lvl |
+
+---
+
+## How the Bot Players Work
+
+Five distinct AI rivals occupy Seats 1–5 (`src/game/presets.ts`, `src/game/pokerEngine.ts`). Each bot only evaluates its own hole cards and the public community board, thinks for a natural randomized **650–1,200 ms** delay (`App.tsx`), animates 3D avatar emotes (`bet`, `check`, `fold`, `allin`, `win`), and acts according to its personality archetype:
+
+### 1. The 5 AI Rival Personas
+
+| Seat | Name | Archetype | Aggression (`agg`) | Tightness (`tightness`) | Bluff Rate (`bluffChance`) | Play Style |
+| :---: | :--- | :--- | :---: | :---: | :---: | :--- |
+| 1 | **Elena Vance** | `pro` (Balanced Pro) | `0.72` | `0.30` | `0.18` | Selective pre-flop, high pressure with value & semi-bluffs |
+| 2 | **Marcus Cole** | `lag` (Loose-Aggressive) | `0.85` | `0.22` | `0.26` | Wide range, frequent bets/raises and steals |
+| 3 | **Kenji Sato** | `tag` (Tight-Aggressive) | `0.62` | `0.34` | `0.12` | Disciplined opening range, low bluff frequency, bets strong made hands |
+| 4 | **Clara Mercer** | `calling_station` | `0.28` | `0.16` | `0.05` | Calls widely (`0.55x` pot-odds discount), rarely raises or bluffs |
+| 5 | **Viktor Novak** | `tricky` (Deceptive) | `0.76` | `0.27` | `0.28` | Mixes slow-plays, check-raises, and late-street bluffs |
+
+### 2. Hand Strength Evaluation
+
+In `PokerEngine.decideAIAction(seatIndex)`:
+
+1. **Pre-Flop Strength (`preflopStrength` in `src/game/handEvaluator.ts`)**:
+   - Uses a Chen-inspired heuristic normalized to `[0.05 .. 1.0]`.
+   - Scores high-card value (`A=10, K=8, Q=7, J=6, 2–10=rank/2`), doubles pocket pairs (minimum `5`, `+2` bonus for `QQ+`), adds `+2` for suited cards, adjusts for gap connectedness, and adds `+1` for small/medium connected cards.
+2. **Post-Flop Strength (`evaluateBestHand` + `drawBonus`)**:
+   - Evaluates the bot's best 5-card hand across `(hole + community)` and maps the hand category to a baseline strength score:
+     - High Card: `0.18–0.30` (kicker-weighted)
+     - One Pair: `0.44–0.60`
+     - Two Pair: `0.68–0.78`
+     - Three of a Kind: `0.80–0.88`
+     - Straight: `0.86`
+     - Flush: `0.90`
+     - Full House: `0.95`
+     - Quads / Straight Flush / Royal Flush: `0.99`
+   - Adds a **draw bonus** (`drawBonus`, capped at `+0.32`) for post-flop outs:
+     - Flush draw (4 to a suit): `+0.22`
+     - Open-ended straight draw: `+0.16`
+     - Gutshot straight draw: `+0.08`
+3. **Human-Like Variance**:
+   - Applies bounded stochastic noise `(Math.random() - 0.5) * 0.12` to compute an `effective` hand score in `[0 .. 1]`, preventing robotic threshold predictability.
+
+### 3. Decision & Bet-Sizing Logic
+
+- **Pot Odds Calculation:**
+  `potOdds = toCall / Math.max(bigBlind, pot + toCall)`
+- **When Checked To (`toCall === 0`)**:
+  - Value bets `0.55–0.90x pot` when `effective > 0.68` (scaled by `agg`).
+  - Thin-value / probe bets `0.45x pot` when `effective > 0.48` (at `0.52 * agg` probability).
+  - Semi-bluffs or pure bluffs `0.50x pot` at `bluffChance`.
+  - Otherwise checks.
+- **When Facing a Bet (`toCall > 0`)**:
+  - Computes `foldThreshold = Math.max(tightness, potOdds * (calling_station ? 0.55 : 0.95))`.
+  - **Monster/Strong (`effective >= 0.78`):** Raises `0.65–1.00x pot` (probability `0.85 * agg`), shoves all-in when `effective >= 0.93` and effective stack `<= 1.4x pot` (45% of the time), or slow-plays by calling.
+  - **Playable (`effective >= foldThreshold`):** Usually calls; non-calling-station bots occasionally bluff-raise `0.55x pot` when facing reasonable sizing (`toCall < 0.6x pot`). Protects stacks by folding weak pairs (`effective < 0.58`) when `toCall > 0.55 * stack`.
+  - **Weak (`effective < foldThreshold`):** Usually folds, with a small chance (`0.35 * bluffChance`) of bluff-reraising (`0.60x pot`) when facing small bets (`<= 4 BB`).
+- **All-In Runouts:** When 1 or fewer players have chips behind (`canAct <= 1`), hole cards flip face-up and `stepAllInBoard()` reveals remaining streets automatically every `950 ms`.
+
+---
+
+## Professional Viewable-Card Odds HUD
+
+Implemented in `src/game/oddsCalculator.ts`, every calculation strictly respects **information hiding**: the odds engine reads **only cards viewable to the player** (your own hole cards, revealed community cards, and any opponent cards exposed during an all-in runout or showdown). Hidden opponent hole cards are never peeked at; instead, they are sampled from the remaining unseen deck.
+
+- **Fast Zero-Allocation Evaluator (`evaluateCardsFast`):** Bitmask/integer-array 5–7 card hand evaluator scoring any hand in a single pass with zero heap allocations.
+- **Deterministic Seeded Monte Carlo + Exact Enumeration:**
+  - Uses a Mulberry32 PRNG hashed from the viewable cards and active contender count so win percentages stay rock-steady while betting.
+  - Automatically switches to **100% exact enumeration** on the Turn when all active hands are exposed (`unknownSeats === 0`) and on the River/Showdown.
+- **Clean Outs & Draw Detection (`computeOutsFromViewable`):** Counts unique non-overlapping outs on the Flop and Turn across Flush Draws, Open-Ended/Gutshot Straight Draws, Set/Two-Pair/Full-House upgrades, and Overcards, plus exact **Next Card** and **By River** hit percentages.
+- **4 Selectable Display Modes** (via **Odds** in the top bar or **Avatar Studio → Table**):
+  1. **Off:** Pure 3D table without odds overlays.
+  2. **Essential:** Live Win/Tie equity bar & Pot Odds check.
+  3. **Pro HUD** *(default)*: Win/Tie equity, clean Outs & Draw breakdown, Turn/River Hit %, Pot Odds (`Ratio + %`), `+EV Call` / `Marginal` / `-EV Call` verdict, and Stack-to-Pot Ratio (`SPR`).
+  4. **Broadcast TV:** Everything in Pro HUD plus live seat-by-seat Win % readouts on opponent nameplates whenever their cards are exposed.
+
+---
+
+## 3D Table, Cards & Mood Lighting
+
+- **Table & Room (`src/game/scene/tableBuilder.ts`, `textures.ts`):**
+  - Procedural oval table with baize felt, woven micro-grain, brass pinstripes, community card slot outlines, walnut racetrack, padded leather rail, brass cup holders, central chip pot stack, and per-seat clay chip stacks positioned cleanly to each player's **left** with 3D card protectors to their **right**.
+  - **Cards (`PokerSceneController.ts`, `textures.ts`):** Scaled to 80% proportions (`0.304 × 0.008 × 0.432`), flush flat on the felt, with folded cards swept cleanly into a neat face-down muck pile beside the pot. Uses high-contrast `512×720` jumbo-index textures, dark framing borders, and matte anti-glare materials (`roughness: 0.96`, dimmed `envMapIntensity`) so card faces stay legible under every lighting setup.
+- **4 Table Themes & 4 Deck Backs (`src/game/presets.ts`):**
+  - Themes: *Emerald Classic*, *Midnight High-Roller*, *Monte Carlo Velvet*, *Obsidian Tournament*.
+  - Decks: *Noir Gold*, *Casino Red*, *Royal Navy*, *Emerald Crest*.
+- **5 Smooth Mood Lighting Presets (`Lighting` menu or `Avatar Studio → Table`):**
+  1. *Classic Brass* (warm lounge chandeliers)
+  2. *Candlelight Lounge* (intimate amber glow)
+  3. *Final Table TV* (crisp bright broadcast rig)
+  4. *Midnight Noir* (focused overhead spotlight)
+  5. *Sunset Penthouse* (golden-hour warmth & dusk)
+- **4 Camera Presets (`View` button):** *Seat*, *Broadcast*, *Overhead*, and *Rail* (plus free `OrbitControls` drag/zoom and a dedicated left-framed *Avatar Studio* camera).
+- **Software WebGL Detection:** Automatically scales down shadows/MSAA and paces frame rendering via `fenceSync` when running on SwiftShader/llvmpipe/WARP.
+
+---
+
+## Avatar Studio & Customization
+
+Open **Avatar Studio** from the top bar to customize Seat 0 live in 3D (`src/components/AvatarStudio.tsx`, `src/game/scene/avatars.ts`):
+- **6 Quick Templates:** *High Roller*, *Maverick*, *Strategist*, *Grinder*, *Classic Pro*, *Velvet Ace*, plus one-click Randomize.
+- **Look Tab:** Display name, 6 skin tones, 8 hairstyles, 8 hair colors, 5 facial hair styles, 5 eye colors, plus Shoulder Build (`90%–112%`) and Head Proportion (`92%–108%`) sliders.
+- **Outfit Tab:** 6 wardrobe styles (*Tuxedo*, *Tailored Suit*, *Waistcoat*, *Leather Jacket*, *Hoodie*, *Polo*), 8 fabric colors, 6 tie/trim accents.
+- **Gear Tab:** 5 eyewear styles (*None*, *Aviators*, *Classic*, *Round Gold*, *Shield*), 6 headwear styles (*None*, *Fedora*, *Cowboy*, *Cap*, *Beanie*, *Headband*), and 5 3D table card protectors (*Gold Coin*, *Mini Trophy*, *Emerald Chip*, *Ruby Die*, *Horseshoe*).
+- **Table Tab:** Table Felt Themes, Deck Backs, Mood Lighting, and Professional Odds HUD mode.
+
+---
+
+## Timers, Auto-Deal & Controls
+
+- **20-Second Action Timer:** Every Hero decision counts down from `20s` with a slim progress bar along the dock and audio ticks in the final 5 seconds. If time runs out, Hero automatically **checks** when `toCall === 0` or **folds** when facing a bet without committing extra chips. Pauses automatically while Avatar Studio is open.
+- **5-Second Auto-Deal Countdown:** After each showdown (while the freezeout is active), a 5-second countdown automatically deals the next hand. Players can click **Deal Next Hand** immediately or **Pause / Resume Auto-Deal** anytime.
+- **Keyboard Shortcuts:**
+  - `F` — Fold
+  - `C` — Check / Call
+  - `R` — Bet / Raise to slider amount
+  - `A` — All-In
+  - `Space` — Deal next hand / start new freezeout after showdown
+  - `H` — Toggle HUD visibility
+
+---
+
+## Synthesized Casino Audio
+
+`src/game/audio.ts` generates zero-dependency Web Audio effects (with a mute toggle in the header):
+- Filtered noise bursts for card deals, board flips, and folds.
+- Dual-oscillator ceramic chip clacks and all-in swells.
+- Table check knocks, turn notification chime, urgent 5-second timer ticks, and win chords.
+
+---
+
+## Persistence (`localStorage`)
+
+Single-player progress and preferences persist locally in browser storage (`src/game/presets.ts`, `App.tsx`):
+- `crown_felt_avatar_v1` — Custom 3D avatar configuration & display name
+- `crown_felt_theme_v1` — Selected table felt theme
+- `crown_felt_deck_v1` — Selected playing card back style
+- `crown_felt_lighting_v1` — Active mood lighting preset
+- `crown_felt_odds_v1` — Selected professional odds display mode
+- `crown_felt_auto_deal_v1` — Auto-deal enabled/paused state
+- `crown_felt_muted_v1` — Audio mute state
+- `crown_felt_stats_v1` — Lifetime hands played, hands won, showdowns won, biggest pot, and net profit
+
+---
+
+## Project Structure & Scripts
+
+```text
+├── index.html                        # Entry HTML, meta tags, Outfit / Plus Jakarta Sans / JetBrains Mono fonts
+├── package.json                      # Scripts & dependencies
+├── src/
+│   ├── App.tsx                       # Main game shell, HUD, timers, menus, 3D nameplate projection
+│   ├── index.css                     # Tailwind v4 setup & slider/tabular utility styles
+│   ├── components/
+│   │   ├── AvatarStudio.tsx          # Slide-out 3D avatar, theme, lighting & odds customizer
+│   │   ├── MiniCard.tsx              # Crisp 2D HUD playing cards for dock & showdown nameplates
+│   │   └── StatsLogPanel.tsx         # Session statistics & scrollable hand action log drawer
+│   └── game/
+│       ├── audio.ts                  # Web Audio procedural sound effects
+│       ├── handEvaluator.ts          # 7-card best-5 evaluator, deck shuffle, pre-flop & draw strength
+│       ├── oddsCalculator.ts         # Zero-allocation 7-card evaluator, Monte Carlo equity & outs engine
+│       ├── pokerEngine.ts            # 6-max No-Limit Freezeout engine, 5-hand blind/ante levels, AI logic
+│       ├── presets.ts                # Avatar parts, 5 AI rivals, themes, decks, 5 mood lights, odds modes
+│       ├── types.ts                  # Core TypeScript interfaces & snapshot contracts
+│       └── scene/
+│           ├── PokerSceneController.ts # Three.js renderer, camera rigs, animations & lighting lerping
+│           ├── avatars.ts            # Modular 3D avatar rigs, chairs, card protectors & emotes
+│           ├── tableBuilder.ts       # Procedural casino room, table geometry, seats & chip stacks
+│           └── textures.ts           # Procedural felt, leather, wood, carpet, chip & 512x720 card canvases
+```
+
+### Available Commands
+```bash
+npm run dev      # Start Vite development server on port 3000
+npm run build    # Production bundle via Vite
+npm run lint     # TypeScript type-check (tsc --noEmit)
+npm run preview  # Preview production build
+```
